@@ -8,11 +8,13 @@ const { OAuth2Client } = require("google-auth-library");
 const CLIENT_ID = process.env.GOOGLE_CLIENT_ID;
 const gClient = new OAuth2Client(CLIENT_ID);
 const app = express();
+app.set("trust proxy", 1); // O Render termina HTTPS no proxy
 const server = http.createServer(app);
 const io = new Server(server);
 
 const sessionMw = session({
   secret: process.env.SESSION_SECRET || "dev-secret",
+  proxy: true,
   resave: false,
   saveUninitialized: false,
   cookie: { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production" }
@@ -28,7 +30,7 @@ app.post("/api/login", async (req, res) => {
     const t = await gClient.verifyIdToken({ idToken: req.body.credential, audience: CLIENT_ID });
     const p = t.getPayload();
     req.session.user = { id: p.sub, nome: p.name, email: p.email, foto: p.picture };
-    res.json(req.session.user);
+    req.session.save(err => err ? res.status(500).json({ erro: "Não foi possível salvar a sessão" }) : res.json(req.session.user));
   } catch (e) { res.status(401).json({ erro: "Token inválido" }); }
 });
 app.get("/api/me", (req, res) => req.session.user ? res.json(req.session.user) : res.status(401).json({ erro: "Não logado" }));

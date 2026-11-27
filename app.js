@@ -10,8 +10,13 @@ const esc = s => String(s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"
 
 /* ---------- Login ---------- */
 async function aoLogar(resp){
-  const r = await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({credential:resp.credential})});
-  if(r.ok){ eu = await r.json(); lobby(); } else alert("Falha no login");
+  try {
+    const r = await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({credential:resp.credential})});
+    if(!r.ok) throw new Error("Falha no login. Tente novamente.");
+    const me = await fetch("/api/me", {cache:"no-store"});
+    if(!me.ok) throw new Error("Não foi possível manter sua sessão. Verifique se os cookies estão permitidos e tente novamente.");
+    eu = await me.json(); await lobby();
+  } catch(e) { alert(e.message || "Falha no login. Tente novamente."); }
 }
 async function sair(){ await fetch("/api/logout",{method:"POST"}); location.reload(); }
 (async()=>{
@@ -27,20 +32,31 @@ async function sair(){ await fetch("/api/logout",{method:"POST"}); location.relo
 async function lobby(){
   tela("telaLobby");
   $("meuFoto").src = eu.foto; $("meuNome").textContent = eu.nome;
-  const salas = await (await fetch("/api/rooms")).json();
+  const r = await fetch("/api/rooms", {cache:"no-store"});
+  if (!r.ok) { alert("Sua sessão expirou. Entre novamente."); location.reload(); return; }
+  const salas = await r.json();
   $("listaSalas").innerHTML = salas.length ? salas.map(s=>`
     <div class="sala-item"><div><b>${esc(s.nome)}</b> ${s.locked?"🔒":""}<br><small>${s.online} online</small></div>
     <button onclick="entrar('${s.id}')">Entrar</button></div>`).join("") : "<p>Nenhuma sala ainda. Crie a sua! 🦇</p>";
 }
 async function criarSala(){
-  const r = await fetch("/api/rooms",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({nome:$("nomeSala").value})});
-  const {id} = await r.json(); entrar(id);
+  const botao = document.querySelector(".criar button");
+  botao.disabled = true;
+  try {
+    const r = await fetch("/api/rooms",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({nome:$("nomeSala").value})});
+    if(r.status === 401) { alert("Sua sessão expirou. Entre novamente."); location.reload(); return; }
+    if(!r.ok) throw new Error("Não foi possível criar a sala. Tente novamente.");
+    const {id} = await r.json(); entrar(id);
+  } catch(e) { alert(e.message || "Não foi possível criar a sala. Tente novamente."); }
+  finally { botao.disabled = false; }
 }
 
 /* ---------- Sala ---------- */
 function entrar(id){
   socket = io();
-  socket.on("connect", ()=> socket.emit("join", id, res=>{
+  socket.on("connect_error", () => { socket.disconnect(); alert("Não foi possível conectar à sala. Tente novamente."); lobby(); });
+  socket.on("connect", ()=> socket.timeout(10000).emit("join", id, (err,res)=>{
+    if(err || !res) { alert("A sala não respondeu. Tente novamente."); socket.disconnect(); return lobby(); }
     if(res.erro){ alert(res.erro); socket.disconnect(); return lobby(); }
     salaId = id; tela("telaSala"); $("chat").innerHTML = "";
     res.speakers.forEach(conectarAoFalante);
