@@ -334,3 +334,18 @@ async function tratarSinal({from,kind,data,toSpeaker}){
   ["pointerup","pointercancel","pointerleave"].forEach(ev=>b.addEventListener(ev,()=>clearTimeout(timer)));
   b.addEventListener("click",e=>{ if(long){e.stopImmediatePropagation(); long=false;} },true);
 })();
+
+// Compartilha o endereço público do aplicativo, não uma sala específica.
+async function compartilharApp(){
+  const url = "https://veepa.onrender.com/";
+  const dados = {title:"Veepa", text:"Vem conversar comigo no Veepa!", url};
+  try {
+    if (navigator.share) { await navigator.share(dados); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(url);
+      alert("Link do Veepa copiado! Agora é só colar e enviar.");
+      return;
+    }
+  } catch(e) { if (e.name === "AbortError") return; }
+  window.prompt("Copie o link do Veepa:", url);
+}
