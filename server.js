@@ -39,6 +39,8 @@ app.post("/api/logout", (req, res) => req.session.destroy(() => res.json({ ok: t
 // ---------- Salas (em memória) ----------
 const SEATS = 8;
 const rooms = new Map(); // id -> room
+const onlineUsers = new Map(); // userId -> { user, sockets:Set }
+const socketRooms = new Map(); // socketId -> roomId
 let nextId = 1;
 
 function newRoom(owner, nome) {
@@ -68,6 +70,22 @@ function snapshot(room) {
 }
 const push = room => io.to("r" + room.id).emit("state", snapshot(room));
 const sys = (room, texto) => io.to("r" + room.id).emit("chat", { sistema: true, texto, t: Date.now() });
+function presenceSnapshot() {
+  const users = [];
+  for (const [id, record] of onlineUsers) {
+    let activeRoom = null;
+    for (const sid of record.sockets) {
+      const rid = socketRooms.get(sid);
+      const r = rid && rooms.get(rid);
+      if (r && r.members.has(sid)) { activeRoom = r; break; }
+    }
+    users.push({ id, nome: record.user.nome, foto: record.user.foto,
+      roomId: activeRoom ? activeRoom.id : null, roomName: activeRoom ? activeRoom.nome : null,
+      roomOnline: activeRoom ? new Set([...activeRoom.members.values()].map(u => u.id)).size : 0 });
+  }
+  return users;
+}
+function publishPresence() { io.emit("online-users", presenceSnapshot()); }
 
 app.get("/api/rooms", (req, res) => {
   if (!req.session.user) return res.status(401).end();
@@ -96,47 +114,69 @@ io.on("connection", socket => {
   const user = socket.request.session && socket.request.session.user;
   if (!user) return socket.disconnect(true);
   let room = null;
+  socket.join("u" + user.id);
+  if (!onlineUsers.has(user.id)) onlineUsers.set(user.id, { user, sockets: new Set() });
+  onlineUsers.get(user.id).sockets.add(socket.id);
+  publishPresence();
 
   const out = (cb, o) => typeof cb === "function" && cb(o);
 
   socket.on("join", (roomId, cb) => {
+    if (room && room.members.has(socket.id)) return out(cb, { erro: "Saia da sala atual antes de entrar em outra" });
     const r = rooms.get(String(roomId));
     if (!r) return out(cb, { erro: "Sala não existe" });
     if (r.banned.has(user.id)) return out(cb, { erro: "Você foi expulso desta sala" });
     if (r.locked && !isMod(r, user.id)) return out(cb, { erro: "Sala trancada 🔒" });
     room = r;
     r.members.set(socket.id, user);
+    socketRooms.set(socket.id, r.id);
     socket.join("r" + r.id);
     sys(r, `${user.nome} entrou na sala`);
     push(r);
+    publishPresence();
     // lista quem está falando para o novo ouvinte conectar
     const speakers = [...r.members.entries()].filter(([sid, u]) => r.seats.some(s => s.userId === u.id) && sid !== socket.id).map(([sid]) => sid);
     out(cb, { ok: true, eu: user.id, speakers });
   });
 
   socket.on("chat", texto => {
-    if (!room) return;
+    if (!room || !room.members.has(socket.id)) return;
     texto = String(texto || "").slice(0, 300).trim(); if (!texto) return;
     io.to("r" + room.id).emit("chat", { de: user.nome, foto: user.foto, role: roleOf(room, user.id), texto, t: Date.now() });
   });
 
-  // Mensagens privadas: apenas remetente e destinatário recebem o evento.
+  // Mensagens privadas: encaminhadas apenas aos sockets do remetente e destinatário online.
   socket.on("private-message", (dados = {}, cb) => {
-    if (!room || !room.members.has(socket.id)) return out(cb, { erro: "Entre em uma sala primeiro" });
     const destinatario = String(dados.to || "");
     const texto = String(dados.text || "").slice(0, 500).trim();
     if (!destinatario || destinatario === user.id || !texto) return out(cb, { erro: "Mensagem inválida" });
-    const socketsDoDestinatario = [...room.members.entries()].filter(([, u]) => u.id === destinatario);
-    if (!socketsDoDestinatario.length) return out(cb, { erro: "Essa pessoa não está mais na sala" });
+    const targetUser = onlineUsers.get(destinatario);
+    if (!targetUser || targetUser.sockets.size === 0) return out(cb, { erro: "Essa pessoa não está online agora" });
     const msg = { from: user.id, fromName: user.nome, to: destinatario, text: texto, t: Date.now() };
     socket.emit("private-message", msg);
-    for (const [sid] of socketsDoDestinatario) io.to(sid).emit("private-message", msg);
+    io.to("u" + destinatario).emit("private-message", msg);
     out(cb, { ok: true });
+  });
+
+  socket.on("leave-room", () => {
+    if (!room) return;
+    const leaving = room;
+    leaving.members.delete(socket.id);
+    socketRooms.delete(socket.id);
+    socket.leave("r" + leaving.id);
+    if (!userOnline(leaving, user.id)) leaveSeat(leaving, user.id);
+    socket.to("r" + leaving.id).emit("speaker-down", socket.id);
+    if (leaving.members.size) {
+      sys(leaving, `${user.nome} saiu da sala`);
+      push(leaving);
+    }
+    room = null;
+    publishPresence();
   });
 
   // sentar numa cadeirinha
   socket.on("sit", (i, cb) => {
-    if (!room || !(i >= 0 && i < SEATS)) return;
+    if (!room || !room.members.has(socket.id) || !(i >= 0 && i < SEATS)) return;
     const s = room.seats[i];
     if (s.userId) return out(cb, { erro: "Cadeira ocupada" });
     if (s.locked && !isMod(room, user.id)) return out(cb, { erro: "Cadeira trancada 🔒" });
@@ -147,7 +187,7 @@ io.on("connection", socket => {
     out(cb, { ok: true });
   });
   socket.on("stand", () => {
-    if (!room) return;
+    if (!room || !room.members.has(socket.id)) return;
     leaveSeat(room, user.id);
     push(room);
     socket.to("r" + room.id).emit("speaker-down", socket.id);
@@ -156,7 +196,7 @@ io.on("connection", socket => {
   // moderação
   const target = uid => [...room.members.entries()].filter(([, u]) => u.id === uid);
   socket.on("mod", (acao, dados = {}, cb) => {
-    if (!room) return;
+    if (!room || !room.members.has(socket.id)) return out(cb, { erro: "Você não está na sala" });
     const me = user.id, meuRole = roleOf(room, me);
     const alvoRole = dados.userId ? roleOf(room, dados.userId) : null;
     const ehDono = meuRole === "dono", ehMod = meuRole !== "membro";
@@ -178,6 +218,7 @@ io.on("connection", socket => {
           const sk = io.sockets.sockets.get(sid);
           if (sk) { sk.leave("r" + room.id); }
           room.members.delete(sid);
+          socketRooms.delete(sid);
           io.to("r" + room.id).emit("speaker-down", sid);
           sys(room, `${u.nome} foi expulso`);
         }
@@ -213,21 +254,30 @@ io.on("connection", socket => {
         io.to("r" + room.id).emit("expulso"); rooms.delete(room.id); return out(cb, { ok: true });
       default: return;
     }
-    push(room); out(cb, { ok: true });
+    push(room); publishPresence(); out(cb, { ok: true });
   });
 
   // sinalização WebRTC (voz)
   socket.on("signal", ({ to, kind, data, toSpeaker }) => {
-    if (!room || !room.members.has(to)) return;
+    if (!room || !room.members.has(socket.id) || !room.members.has(to)) return;
     io.to(to).emit("signal", { from: socket.id, kind, data, toSpeaker });
   });
 
   socket.on("disconnect", () => {
-    if (!room) return;
-    room.members.delete(socket.id);
-    if (!userOnline(room, user.id)) leaveSeat(room, user.id);
-    socket.to("r" + room.id).emit("speaker-down", socket.id);
-    push(room);
+    const leaving = room;
+    if (leaving) {
+      leaving.members.delete(socket.id);
+      socketRooms.delete(socket.id);
+      if (!userOnline(leaving, user.id)) leaveSeat(leaving, user.id);
+      socket.to("r" + leaving.id).emit("speaker-down", socket.id);
+      if (leaving.members.size) { sys(leaving, `${user.nome} saiu da sala`); push(leaving); }
+    }
+    const record = onlineUsers.get(user.id);
+    if (record) {
+      record.sockets.delete(socket.id);
+      if (!record.sockets.size) onlineUsers.delete(user.id);
+    }
+    publishPresence();
   });
 });
 

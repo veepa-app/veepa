@@ -5,6 +5,8 @@ let efeitoVoz = "none";
 let dmAtivo = null;
 const conversasPrivadas = {};
 let privadosNaoLidos = 0;
+const naoLidos = {};
+let usuariosOnline = {};
 const nomesEfeito = {none:"Normal",baby:"Bebê",woman:"Mulher",galan:"Homem galã",game:"Videogame"};
 const pcsOut = {}; // ouvinte sid -> pc (eu falando)
 const pcsIn = {};  // falante sid  -> pc (eu ouvindo)
@@ -37,6 +39,7 @@ async function sair(){ await fetch("/api/logout",{method:"POST"}); location.relo
 async function lobby(){
   tela("telaLobby");
   $("meuFoto").src = eu.foto; $("meuNome").textContent = eu.nome;
+  if(!socket) conectarPresenca();
   const r = await fetch("/api/rooms", {cache:"no-store"});
   if (!r.ok) { alert("Sua sessão expirou. Entre novamente."); location.reload(); return; }
   const salas = await r.json();
@@ -44,6 +47,52 @@ async function lobby(){
     <div class="sala-item"><div><b>${esc(s.nome)}</b> ${s.locked?"🔒":""}<br><small>${s.online} online</small></div>
     <button onclick="entrar('${s.id}')">Entrar</button></div>`).join("") : "<p>Nenhuma sala ainda. Crie a sua! 🦇</p>";
 }
+function conectarPresenca(){
+  socket = io();
+  socket.on("connect_error", ()=>{});
+  socket.on("online-users", lista=>{
+    usuariosOnline = Object.fromEntries((lista||[]).map(u=>[u.id,u]));
+    desenharPessoas();
+  });
+  socket.on("private-message", m=>{
+    const otherId = m.from === eu.id ? m.to : m.from;
+    if(!conversasPrivadas[otherId]) conversasPrivadas[otherId] = [];
+    conversasPrivadas[otherId].push(m);
+    if(m.from !== eu.id && dmAtivo !== otherId) { naoLidos[otherId]=(naoLidos[otherId]||0)+1; privadosNaoLidos++; }
+    atualizarBotaoPrivado();
+    atualizarBadgePrivados();
+    if(dmAtivo === otherId) {
+      const draft = $("dmText")?.value || "";
+      desenharPrivado();
+      if($("dmText")) { $("dmText").value = draft; $("dmText").focus(); }
+    }
+  });
+}
+function desenharPessoas(){
+  const cont=$("listaPessoas"); if(!cont) return;
+  const lista=Object.values(usuariosOnline).filter(u=>u.id!==eu?.id).sort((a,b)=>a.nome.localeCompare(b.nome,"pt-BR"));
+  cont.innerHTML = lista.length ? lista.map(u=>{
+    const inRoom=!!u.roomId;
+    const n=naoLidos[u.id]||0;
+    return `<article class="pessoa-item">
+      <button class="avatar-com-selo" onclick="clicarFotoPessoa('${u.id}')" aria-label="${inRoom?"Entrar na sala de":"Ver perfil de"} ${esc(u.nome)}">
+        <img src="${esc(u.foto||"")}" alt="">${inRoom?'<span class="presenca na-sala"><i></i><i></i><i></i></span>':""}
+      </button>
+      <div class="pessoa-info"><b>${esc(u.nome)}</b><small>${inRoom?`Está na sala: ${esc(u.roomName)}`:"Online"}</small></div>
+      <button class="btn-privado" onclick="abrirPrivado('${u.id}')">Bate-papo${n?` · ${n}`:""}</button>
+    </article>`;
+  }).join("") : `<p class="vazio">Ninguém mais está online agora.</p>`;
+}
+function clicarFotoPessoa(uid){
+  const u=usuariosOnline[uid]; if(!u) return;
+  if(u.roomId) entrar(u.roomId);
+  else abrirPerfilBasico(u);
+}
+function abrirPerfilBasico(u){
+  modal(`<div class="perfil-basico"><img src="${esc(u.foto||"")}" alt=""><h4>${esc(u.nome)}</h4><p>Online</p><button onclick="abrirPrivado('${u.id}')">✉️ Mandar mensagem privada</button></div>`);
+}
+function atualizarBadgePrivados(){ if(!socket || !socket.connected) return; desenharPessoas(); }
+
 async function criarSala(){
   const botao = document.querySelector(".criar button");
   botao.disabled = true;
@@ -58,14 +107,14 @@ async function criarSala(){
 
 /* ---------- Sala ---------- */
 function entrar(id){
-  socket = io();
-  socket.on("connect_error", () => { socket.disconnect(); alert("Não foi possível conectar à sala. Tente novamente."); lobby(); });
-  socket.on("connect", ()=> socket.timeout(10000).emit("join", id, (err,res)=>{
-    if(err || !res) { alert("A sala não respondeu. Tente novamente."); socket.disconnect(); return lobby(); }
-    if(res.erro){ alert(res.erro); socket.disconnect(); return lobby(); }
+  if(!socket) conectarPresenca();
+  socket.on("connect_error", () => { if(socket) socket.disconnect(); socket=null; alert("Não foi possível conectar à sala. Tente novamente."); lobby(); });
+  const pedirEntrada = ()=> socket.timeout(10000).emit("join", id, (err,res)=>{
+    if(err || !res) { alert("A sala não respondeu. Tente novamente."); socket.disconnect(); socket=null; return lobby(); }
+    if(res.erro){ alert(res.erro); socket.disconnect(); socket=null; return lobby(); }
     salaId = id; tela("telaSala"); $("chat").innerHTML = "";
     res.speakers.forEach(conectarAoFalante);
-  }));
+  });
   socket.on("state", s=>{ estado = s; desenhar(); });
   socket.on("chat", m=>{
     const d = document.createElement("div");
@@ -74,28 +123,18 @@ function entrar(id){
       `${m.role!=="membro"?`<span class="tag">${m.role==="dono"?"DONO":"ADM"}</span>`:""}<b>${esc(m.de)}:</b> ${esc(m.texto)}`;
     $("chat").appendChild(d); $("chat").scrollTop = 1e9;
   });
-  socket.on("private-message", m=>{
-    const otherId = m.from === eu.id ? m.to : m.from;
-    if(!conversasPrivadas[otherId]) conversasPrivadas[otherId] = [];
-    conversasPrivadas[otherId].push(m);
-    if(m.from !== eu.id && dmAtivo !== otherId) privadosNaoLidos++;
-    atualizarBotaoPrivado();
-    if(dmAtivo === otherId) {
-      const draft = $("dmText")?.value || "";
-      desenharPrivado();
-      if($("dmText")) $("dmText").value = draft;
-    }
-  });
+
   socket.on("expulso", ()=>{ alert("Você saiu/foi removido da sala."); sairSala(); });
   socket.on("speaker-up", conectarAoFalante);
   socket.on("speaker-down", sid=>{ fecharIn(sid); fecharOut(sid); });
   socket.on("signal", tratarSinal);
+  if(socket.connected) pedirEntrada();
+  socket.on("connect", pedirEntrada);
 }
 function sairSala(){
   levantar(true);
   Object.keys(pcsIn).forEach(fecharIn); Object.keys(pcsOut).forEach(fecharOut);
-  if(socket) socket.disconnect(); socket = null; estado = null; dmAtivo = null; privadosNaoLidos = 0;
-  Object.keys(conversasPrivadas).forEach(k=>delete conversasPrivadas[k]);
+  if(socket) socket.disconnect(); socket = null; estado = null; dmAtivo = null;
   $("player").innerHTML = ""; lobby();
 }
 const souMod = () => estado && (estado.ownerId===eu.id || (estado.users[eu.id]||{}).role==="adm");
@@ -159,34 +198,35 @@ function listaMembros(){
   const conversas = Object.keys(conversasPrivadas).filter(id=>id!==eu.id);
   modal(`<h4>Pessoas na sala</h4><p>Escolha alguém para abrir o menu e mandar uma mensagem privada.</p>` +
     us.filter(u=>u.id!==eu.id).map(u=>`<button onclick="menuUsuario(estado.users['${u.id}'])">${esc(u.nome)} · ${u.role}${conversasPrivadas[u.id]?.length?" · ✉️":""}</button>`).join("") +
-    (conversas.length ? `<h4>Conversas desta sessão</h4>`+conversas.map(id=>`<button onclick="abrirPrivado('${id}')">✉️ ${esc(estado.users[id]?.nome || "Pessoa")}</button>`).join("") : ""));
+    (conversas.length ? `<h4>Conversas desta sessão</h4>`+conversas.map(id=>`<button onclick="abrirPrivado('${id}')">✉️ ${esc(usuariosOnline[id]?.nome || estado.users[id]?.nome || "Pessoa")}</button>`).join("") : ""));
 }
 function atualizarBotaoPrivado(){
   const b=$("btnPessoas"); if(b) b.textContent = privadosNaoLidos ? `👥 ${privadosNaoLidos}` : "👥";
 }
 function abrirPrivado(uid){
-  if(!estado?.users?.[uid]) return alert("Essa pessoa não está mais na sala.");
-  dmAtivo=uid; privadosNaoLidos=0; atualizarBotaoPrivado();
+  const u=usuariosOnline[uid] || estado?.users?.[uid];
+  if(!u) return alert("Essa pessoa não está online agora.");
+  dmAtivo=uid; delete naoLidos[uid]; privadosNaoLidos=Object.values(naoLidos).reduce((a,n)=>a+n,0); atualizarBotaoPrivado(); atualizarBadgePrivados();
   if(!conversasPrivadas[uid]) conversasPrivadas[uid]=[];
   desenharPrivado();
 }
 function desenharPrivado(){
-  const u=estado?.users?.[dmAtivo]; if(!u) return;
+  const u=usuariosOnline[dmAtivo] || estado?.users?.[dmAtivo]; if(!u) return;
   const rows=(conversasPrivadas[dmAtivo]||[]).map(m=>
     `<div class="m"><b>${m.from===eu.id?"Você":esc(m.fromName)}:</b> ${esc(m.text)}</div>`).join("");
   modal(`<h4>🔒 Privado com ${esc(u.nome)}</h4>
-    <p class="nota-privado">Essas mensagens aparecem só para vocês dois, não no chat da sala. O histórico some ao sair da sala ou atualizar a página.</p>
+    <p class="nota-privado">Essas mensagens aparecem só para vocês dois, não no chat da sala. O histórico é temporário e some ao atualizar a página. Não há criptografia de ponta a ponta.</p>
     <div class="chat chat-privado" id="dmMessages">${rows||"<small>Comece a conversa.</small>"}</div>
     <form class="enviar" onsubmit="enviarPrivado(event)"><input id="dmText" maxlength="500" placeholder="Mensagem privada…" autocomplete="off"><button>Enviar</button></form>
-    <button onclick="dmAtivo=null;listaMembros()">← Pessoas na sala</button>`);
+    <button onclick="dmAtivo=null;${estado ? "listaMembros()" : "fecharModal()"}">← Voltar</button>`);
   const el=$("dmMessages"); if(el) el.scrollTop=el.scrollHeight;
   const inp=$("dmText"); if(inp) inp.focus();
 }
 function enviarPrivado(e){
   e.preventDefault(); const input=$("dmText"), text=input?.value.trim();
   if(!text || !dmAtivo || !socket) return;
-  socket.emit("private-message",{to:dmAtivo,text},res=>{
-    if(res?.erro) alert(res.erro);
+  socket.timeout(10000).emit("private-message",{to:dmAtivo,text},(err,res)=>{
+    if(err || res?.erro) { if($("dmText") && !$("dmText").value) $("dmText").value=text; alert(res?.erro || "A mensagem não foi enviada. Tente novamente."); }
   });
   input.value="";
 }

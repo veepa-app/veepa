@@ -39,3 +39,25 @@ h3{margin:16px 12px 6px}
 .chat-privado{height:42vh;max-height:360px;min-height:140px;margin:8px 0;border-radius:12px;background:#f1f4f3;color:#222}
 .chat-privado .m{font-size:14px}
 .nota-privado{font-size:12px;color:#555;margin:0 0 6px}
+#telaLobby{overflow-y:auto;overscroll-behavior:contain;padding-bottom:18px}
+.lista-ajuda{font-size:12px;color:rgba(255,255,255,.8);margin:0 12px 8px}
+.lista-pessoas{padding:0 10px 12px}
+.pessoa-item{display:flex;align-items:center;gap:10px;background:#fff;color:#222;border-radius:14px;padding:9px 10px;margin-bottom:8px;min-height:76px}
+.avatar-com-selo{position:relative;width:56px;height:56px;flex:0 0 56px;padding:0;border-radius:50%;background:transparent;border:2px solid #f2d34f;overflow:visible}
+.avatar-com-selo img{display:block;width:100%;height:100%;object-fit:cover;border-radius:50%}
+.presenca{position:absolute;right:-3px;bottom:-2px;width:22px;height:22px;border-radius:50%;background:#d8d8d8;border:2px solid white;display:flex;align-items:center;justify-content:center;font-size:11px;color:#242424}
+.presenca.na-sala{background:#ffd54a}
+.pessoa-info{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.pessoa-info b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:14px}
+.pessoa-info small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#777;font-size:11px}
+.btn-privado{padding:8px 10px;border-radius:14px;background:#dff4ea;color:#369d77;white-space:nowrap;font-size:12px}
+.vazio{font-size:13px;color:rgba(255,255,255,.8);padding:0 4px}
+.perfil-basico{text-align:center;padding:8px 0 14px}
+.perfil-basico img{width:76px;height:76px;border-radius:50%;object-fit:cover;border:3px solid #f2d34f}
+.perfil-basico h4{margin:8px 0 3px!important}
+.perfil-basico p{color:#666;margin:0 0 10px}
+.presenca.na-sala{gap:2px}
+.presenca.na-sala i{display:block;width:2px;height:7px;background:#242424;border-radius:2px}
+.presenca.na-sala i:nth-child(2){height:11px}
+.box .enviar button{width:auto;flex:none;margin:0;background:#ffd54a;text-align:center}
+.box .enviar input{width:auto;margin:0}
