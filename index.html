@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Veepa</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script src="/socket.io/socket.io.js"></script>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- LOGIN -->
+<section id="telaLogin" class="tela centro">
+  <div class="logo">🦇</div><h1>Veepa</h1>
+  <p>Salas de bate-papo por voz</p>
+  <div id="gbtn"></div>
+</section>
+
+<!-- LOBBY -->
+<section id="telaLobby" class="tela hidden">
+  <header class="topo">
+    <img id="meuFoto" class="avatarP" alt="">
+    <b id="meuNome"></b>
+    <button class="ghost" onclick="sair()">Sair</button>
+  </header>
+  <div class="criar">
+    <input id="nomeSala" maxlength="40" placeholder="Nome da sua sala">
+    <button onclick="criarSala()">+ Criar minha sala</button>
+  </div>
+  <h3>Salas abertas</h3>
+  <div id="listaSalas"></div>
+</section>
+
+<!-- SALA -->
+<section id="telaSala" class="tela hidden">
+  <header class="topo sala">
+    <button class="ghost" onclick="sairSala()">←</button>
+    <b id="salaNome"></b>
+    <span id="salaLock"></span>
+    <span class="espaco"></span>
+    <button class="ghost" id="btnMenu" onclick="abrirMenuSala()">☰</button>
+  </header>
+
+  <div id="seats" class="seats"></div>
+
+  <div class="controles">
+    <button id="btnMic" class="hidden" onclick="alternarMic()">🎤 Mic ligado</button>
+    <button id="btnLevantar" class="hidden ghost" onclick="levantar()">Sair da cadeira</button>
+    <button class="ghost" onclick="abrirMusica()">🎵 Música</button>
+  </div>
+
+  <div id="player" class="player hidden"></div>
+
+  <div id="chat" class="chat"></div>
+  <form id="formChat" class="enviar" onsubmit="enviar(event)">
+    <input id="msg" maxlength="300" placeholder="Diga algo..." autocomplete="off">
+    <button>Enviar</button>
+  </form>
+  <div id="audios"></div>
+</section>
+
+<!-- Menu genérico -->
+<div id="modal" class="modal hidden" onclick="if(event.target===this)fecharModal()"><div id="modalBox" class="box"></div></div>
+
+<script src="app.js"></script>
+</body></html>

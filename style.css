@@ -1,0 +1,38 @@
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#0b6b57;color:#fff;height:100dvh;overflow:hidden}
+.hidden{display:none!important}
+.tela{height:100dvh;display:flex;flex-direction:column;max-width:520px;margin:0 auto;background:linear-gradient(180deg,#0f9a78,#0a5e58 60%,#08433f)}
+.centro{align-items:center;justify-content:center;text-align:center}
+.logo{font-size:64px}
+button{background:#ffd54a;color:#222;border:0;border-radius:20px;padding:9px 16px;font-weight:600;cursor:pointer}
+button.ghost{background:rgba(255,255,255,.18);color:#fff}
+input{border:0;border-radius:20px;padding:10px 14px;flex:1;min-width:0}
+.topo{display:flex;align-items:center;gap:10px;padding:12px}
+.topo .espaco{flex:1}
+.avatarP{width:36px;height:36px;border-radius:50%}
+.criar{display:flex;gap:8px;padding:0 12px}
+h3{margin:16px 12px 6px}
+#listaSalas{overflow:auto;padding:0 12px 12px}
+.sala-item{background:rgba(255,255,255,.14);border-radius:14px;padding:12px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center}
+.seats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px 6px;padding:10px 12px}
+.seat{display:flex;flex-direction:column;align-items:center;font-size:12px;cursor:pointer;min-width:0}
+.seat .circ{width:64px;height:64px;border-radius:50%;background:rgba(255,255,255,.25);display:flex;align-items:center;justify-content:center;font-size:28px;overflow:hidden;position:relative}
+.seat.trancada .circ{border:2px dashed rgba(255,255,255,.6);background:transparent}
+.seat img{width:100%;height:100%;object-fit:cover}
+.seat.fala .circ{box-shadow:0 0 0 3px #ffd54a,0 0 14px #ffd54a}
+.seat .nome{margin-top:4px;max-width:80px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tag{font-size:10px;background:#ffd54a;color:#222;border-radius:8px;padding:0 5px;margin-right:3px}
+.controles{display:flex;gap:8px;padding:4px 12px;flex-wrap:wrap}
+.player{padding:4px 12px}
+.player iframe{width:100%;height:80px;border:0;border-radius:12px}
+.chat{flex:1;overflow:auto;margin:8px;background:rgba(255,255,255,.12);border-radius:16px 16px 0 0;padding:10px}
+.chat .m{margin-bottom:6px;font-size:14px;word-break:break-word}
+.chat .m b{color:#ffe98a}
+.chat .s{color:#bdf3df;font-style:italic;font-size:13px}
+.enviar{display:flex;gap:8px;padding:8px 12px}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center;z-index:9}
+.box{background:#fff;color:#222;border-radius:18px 18px 0 0;padding:16px;width:100%;max-width:520px}
+.box h4{margin:0 0 10px}
+.box button{display:block;width:100%;margin:6px 0;background:#eee;text-align:left;border-radius:12px}
+.box button.perigo{background:#ffd9d9;color:#a00}
+.box input{width:100%;border:1px solid #ccc;margin-bottom:8px}

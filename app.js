@@ -1,0 +1,185 @@
+const $ = id => document.getElementById(id);
+let eu = null, socket = null, estado = null, salaId = null;
+let stream = null, micLigado = true;
+const pcsOut = {}; // ouvinte sid -> pc (eu falando)
+const pcsIn = {};  // falante sid  -> pc (eu ouvindo)
+const ICE = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+
+function tela(n){ ["telaLogin","telaLobby","telaSala"].forEach(t=>$(t).classList.toggle("hidden",t!==n)); }
+const esc = s => String(s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+/* ---------- Login ---------- */
+async function aoLogar(resp){
+  const r = await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({credential:resp.credential})});
+  if(r.ok){ eu = await r.json(); lobby(); } else alert("Falha no login");
+}
+async function sair(){ await fetch("/api/logout",{method:"POST"}); location.reload(); }
+(async()=>{
+  const me = await fetch("/api/me"); if(me.ok){ eu = await me.json(); return lobby(); }
+  tela("telaLogin");
+  const {clientId} = await (await fetch("/api/config")).json();
+  const iniciar=()=>{ google.accounts.id.initialize({client_id:clientId,callback:aoLogar});
+    google.accounts.id.renderButton($("gbtn"),{theme:"filled_blue",size:"large",text:"signin_with"}); };
+  window.google ? iniciar() : window.addEventListener("load",iniciar);
+})();
+
+/* ---------- Lobby ---------- */
+async function lobby(){
+  tela("telaLobby");
+  $("meuFoto").src = eu.foto; $("meuNome").textContent = eu.nome;
+  const salas = await (await fetch("/api/rooms")).json();
+  $("listaSalas").innerHTML = salas.length ? salas.map(s=>`
+    <div class="sala-item"><div><b>${esc(s.nome)}</b> ${s.locked?"🔒":""}<br><small>${s.online} online</small></div>
+    <button onclick="entrar('${s.id}')">Entrar</button></div>`).join("") : "<p>Nenhuma sala ainda. Crie a sua! 🦇</p>";
+}
+async function criarSala(){
+  const r = await fetch("/api/rooms",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({nome:$("nomeSala").value})});
+  const {id} = await r.json(); entrar(id);
+}
+
+/* ---------- Sala ---------- */
+function entrar(id){
+  socket = io();
+  socket.on("connect", ()=> socket.emit("join", id, res=>{
+    if(res.erro){ alert(res.erro); socket.disconnect(); return lobby(); }
+    salaId = id; tela("telaSala"); $("chat").innerHTML = "";
+    res.speakers.forEach(conectarAoFalante);
+  }));
+  socket.on("state", s=>{ estado = s; desenhar(); });
+  socket.on("chat", m=>{
+    const d = document.createElement("div");
+    d.className = "m" + (m.sistema?" s":"");
+    d.innerHTML = m.sistema ? esc(m.texto) :
+      `${m.role!=="membro"?`<span class="tag">${m.role==="dono"?"DONO":"ADM"}</span>`:""}<b>${esc(m.de)}:</b> ${esc(m.texto)}`;
+    $("chat").appendChild(d); $("chat").scrollTop = 1e9;
+  });
+  socket.on("expulso", ()=>{ alert("Você saiu/foi removido da sala."); sairSala(); });
+  socket.on("speaker-up", conectarAoFalante);
+  socket.on("speaker-down", sid=>{ fecharIn(sid); fecharOut(sid); });
+  socket.on("signal", tratarSinal);
+}
+function sairSala(){
+  levantar(true);
+  Object.keys(pcsIn).forEach(fecharIn); Object.keys(pcsOut).forEach(fecharOut);
+  if(socket) socket.disconnect(); socket = null; estado = null; $("player").innerHTML = ""; lobby();
+}
+const souMod = () => estado && (estado.ownerId===eu.id || (estado.users[eu.id]||{}).role==="adm");
+const souDono = () => estado && estado.ownerId===eu.id;
+const minhaCadeira = () => estado.seats.findIndex(s=>s.userId===eu.id);
+
+function desenhar(){
+  const s = estado;
+  $("salaNome").textContent = s.nome; $("salaLock").textContent = s.locked ? "🔒" : "";
+  $("seats").innerHTML = s.seats.map((c,i)=>{
+    const u = c.userId && s.users[c.userId];
+    const conteudo = u ? `<img src="${esc(u.foto)}">` : c.locked ? "🔒" : "+";
+    const nome = u ? `${u.role==="dono"?'<span class="tag">🏠</span>':u.role==="adm"?'<span class="tag">ADM</span>':""}${esc(u.nome)}` : `Nº.${i+1}`;
+    return `<div class="seat ${c.locked?"trancada":""}" id="seat${i}" onclick="clicouCadeira(${i})"><div class="circ">${conteudo}</div><div class="nome">${nome}</div></div>`;
+  }).join("");
+  const sentado = minhaCadeira() >= 0;
+  $("btnMic").classList.toggle("hidden", !sentado); $("btnLevantar").classList.toggle("hidden", !sentado);
+  $("btnMenu").classList.toggle("hidden", !souMod());
+  const p = $("player");
+  if(s.music){
+    if(p.dataset.v !== s.music.videoId + s.music.t){
+      p.dataset.v = s.music.videoId + s.music.t;
+      p.innerHTML = `<iframe allow="autoplay; encrypted-media" src="https://www.youtube.com/embed/${s.music.videoId}?autoplay=1&playsinline=1"></iframe><small>🎵 por ${esc(s.music.por)}</small>`;
+    }
+    p.classList.remove("hidden");
+  } else { p.innerHTML = ""; p.dataset.v = ""; p.classList.add("hidden"); }
+  // se fui tirado da cadeira, solta o mic
+  if(!sentado && stream) pararMic();
+}
+
+function clicouCadeira(i){
+  const c = estado.seats[i], u = c.userId && estado.users[c.userId];
+  if(u){
+    if(u.id === eu.id) return modal(`<h4>${esc(u.nome)} (você)</h4><button onclick="levantar();fecharModal()">Sair da cadeira</button>`);
+    return menuUsuario(u);
+  }
+  if(c.locked && !souMod()) return alert("Cadeira trancada 🔒");
+  let extra = souMod() ? `<button onclick="mod('trancarCadeira',{seat:${i}});fecharModal()">${c.locked?"🔓 Destrancar":"🔒 Trancar"} cadeira</button>` : "";
+  if(c.locked && !souMod()) return;
+  modal(`<h4>Cadeira Nº.${i+1}</h4><button onclick="sentar(${i});fecharModal()">🪑 Sentar aqui</button>${extra}`);
+}
+function menuUsuario(u){
+  let b = "";
+  if(souMod() && u.role!=="dono"){
+    b += `<button onclick="mod('tirarDaCadeira',{userId:'${u.id}'});fecharModal()">Tirar da cadeira</button>`;
+    if(souDono() || u.role==="membro") b += `<button class="perigo" onclick="mod('expulsar',{userId:'${u.id}'});fecharModal()">🚪 Expulsar da sala</button>`;
+  }
+  if(souDono() && u.role!=="dono") b += u.role==="adm"
+    ? `<button onclick="mod('tirarAdm',{userId:'${u.id}'});fecharModal()">Tirar ADM</button>`
+    : `<button onclick="mod('darAdm',{userId:'${u.id}'});fecharModal()">🛡️ Dar ADM</button>`;
+  modal(`<h4>${esc(u.nome)} · ${u.role}</h4>${b||"<p>Sem ações disponíveis.</p>"}`);
+}
+function abrirMenuSala(){
+  modal(`<h4>Menu da sala</h4>
+    <button onclick="mod('trancarSala');fecharModal()">${estado.locked?"🔓 Abrir":"🔒 Trancar"} sala</button>
+    <button onclick="listaMembros()">👥 Pessoas na sala (dar ADM / expulsar)</button>
+    ${souDono()?`<button class="perigo" onclick="if(confirm('Excluir a sala?'))mod('excluirSala');fecharModal()">🗑️ Excluir sala</button>`:""}`);
+}
+function listaMembros(){
+  const us = Object.values(estado.users);
+  modal(`<h4>Pessoas na sala</h4>` + us.map(u=>`<button onclick="menuUsuario(estado.users['${u.id}'])">${esc(u.nome)} · ${u.role}</button>`).join(""));
+}
+function abrirMusica(){
+  modal(`<h4>🎵 Música da sala</h4>${souMod()?`<input id="urlMusica" placeholder="Cole o link do YouTube">
+    <button onclick="mod('musica',{url:$('urlMusica').value});fecharModal()">▶️ Tocar para todos</button>
+    <button onclick="mod('musica',{});fecharModal()">⏹️ Parar</button>`:"<p>Só o dono e os ADMs colocam música.</p>"}`);
+}
+function modal(html){ $("modalBox").innerHTML = html; $("modal").classList.remove("hidden"); }
+function fecharModal(){ $("modal").classList.add("hidden"); }
+function mod(acao, dados){ socket.emit("mod", acao, dados||{}, r=>{ if(r && r.erro) alert(r.erro); }); }
+function enviar(e){ e.preventDefault(); const v=$("msg").value; if(v.trim()) socket.emit("chat", v); $("msg").value=""; }
+
+/* ---------- Voz (WebRTC) ---------- */
+async function sentar(i){
+  try{ stream = await navigator.mediaDevices.getUserMedia({audio:true}); }
+  catch(e){ return alert("Preciso da permissão do microfone para sentar na cadeira 🎤"); }
+  micLigado = true; $("btnMic").textContent = "🎤 Mic ligado";
+  socket.emit("sit", i, r=>{ if(r.erro){ alert(r.erro); pararMic(); } });
+}
+function levantar(silencioso){ if(socket && estado && minhaCadeira()>=0) socket.emit("stand"); pararMic(); }
+function pararMic(){
+  if(stream){ stream.getTracks().forEach(t=>t.stop()); stream = null; }
+  Object.keys(pcsOut).forEach(fecharOut);
+}
+function alternarMic(){
+  if(!stream) return; micLigado = !micLigado;
+  stream.getAudioTracks().forEach(t=>t.enabled = micLigado);
+  $("btnMic").textContent = micLigado ? "🎤 Mic ligado" : "🔇 Mic desligado";
+}
+function fecharIn(sid){ if(pcsIn[sid]){ pcsIn[sid].close(); delete pcsIn[sid]; const a=$("a_"+sid); if(a) a.remove(); } }
+function fecharOut(sid){ if(pcsOut[sid]){ pcsOut[sid].close(); delete pcsOut[sid]; } }
+
+// ouvinte -> falante: eu crio a oferta
+async function conectarAoFalante(sid){
+  if(sid === socket.id || pcsIn[sid]) return;
+  const pc = new RTCPeerConnection(ICE); pcsIn[sid] = pc;
+  pc.addTransceiver("audio",{direction:"recvonly"});
+  pc.onicecandidate = e => e.candidate && socket.emit("signal",{to:sid,kind:"ice",data:e.candidate,toSpeaker:true});
+  pc.ontrack = e => {
+    let a = $("a_"+sid); if(!a){ a = document.createElement("audio"); a.id="a_"+sid; a.autoplay = true; $("audios").appendChild(a); }
+    a.srcObject = e.streams[0]; a.play().catch(()=>{});
+  };
+  const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+  socket.emit("signal",{to:sid,kind:"offer",data:offer});
+}
+async function tratarSinal({from,kind,data,toSpeaker}){
+  if(kind==="offer"){ // sou falante, alguém quer me ouvir
+    if(!stream) return;
+    fecharOut(from);
+    const pc = new RTCPeerConnection(ICE); pcsOut[from] = pc;
+    stream.getTracks().forEach(t=>pc.addTrack(t,stream));
+    pc.onicecandidate = e => e.candidate && socket.emit("signal",{to:from,kind:"ice",data:e.candidate,toSpeaker:false});
+    await pc.setRemoteDescription(data);
+    const ans = await pc.createAnswer(); await pc.setLocalDescription(ans);
+    socket.emit("signal",{to:from,kind:"answer",data:ans});
+  } else if(kind==="answer"){
+    const pc = pcsIn[from]; if(pc) await pc.setRemoteDescription(data);
+  } else if(kind==="ice"){
+    const pc = toSpeaker ? pcsOut[from] : pcsIn[from];
+    if(pc) try{ await pc.addIceCandidate(data); }catch(e){}
+  }
+}
