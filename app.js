@@ -10,7 +10,12 @@ let usuariosOnline = {};
 const nomesEfeito = {none:"Normal",baby:"Bebê",woman:"Mulher",galan:"Homem galã",game:"Videogame"};
 const pcsOut = {}; // ouvinte sid -> pc (eu falando)
 const pcsIn = {};  // falante sid  -> pc (eu ouvindo)
-const ICE = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
+// Sinalização Socket.IO pode entregar ICE antes de a oferta/resposta criar o PC.
+const icePendente = { out: {}, in: {} };
+const ICE = { iceServers: [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun.cloudflare.com:3478" }
+] };
 
 function tela(n){ ["telaLogin","telaLobby","telaSala"].forEach(t=>$(t).classList.toggle("hidden",t!==n)); }
 const esc = s => String(s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -293,37 +298,67 @@ function alternarMic(){
   stream.getAudioTracks().forEach(t=>t.enabled = micLigado);
   $("btnMic").textContent = micLigado ? "🎤 Mic ligado" : "🔇 Mic desligado";
 }
-function fecharIn(sid){ if(pcsIn[sid]){ pcsIn[sid].close(); delete pcsIn[sid]; const a=$("a_"+sid); if(a) a.remove(); } }
-function fecharOut(sid){ if(pcsOut[sid]){ pcsOut[sid].close(); delete pcsOut[sid]; } }
+function aplicarIcePendente(pc, lado, sid){
+  const fila = icePendente[lado][sid] || [];
+  delete icePendente[lado][sid];
+  fila.forEach(c => pc.addIceCandidate(c).catch(e => console.warn("ICE pendente recusado", e)));
+}
+function guardarIce(lado, sid, candidate){
+  (icePendente[lado][sid] ||= []).push(candidate);
+}
+function fecharIn(sid){
+  if(pcsIn[sid]){ pcsIn[sid].close(); delete pcsIn[sid]; const a=$("a_"+sid); if(a) a.remove(); }
+  delete icePendente.in[sid];
+}
+function fecharOut(sid){
+  if(pcsOut[sid]){ pcsOut[sid].close(); delete pcsOut[sid]; }
+  delete icePendente.out[sid];
+}
 
-// ouvinte -> falante: eu crio a oferta
+// O ouvinte inicia a negociação; o falante responde com o áudio.
 async function conectarAoFalante(sid){
-  if(sid === socket.id || pcsIn[sid]) return;
-  const pc = new RTCPeerConnection(ICE); pcsIn[sid] = pc;
-  pc.addTransceiver("audio",{direction:"recvonly"});
-  pc.onicecandidate = e => e.candidate && socket.emit("signal",{to:sid,kind:"ice",data:e.candidate,toSpeaker:true});
-  pc.ontrack = e => {
-    let a = $("a_"+sid); if(!a){ a = document.createElement("audio"); a.id="a_"+sid; a.autoplay = true; $("audios").appendChild(a); }
-    a.srcObject = e.streams[0]; a.play().catch(()=>{});
-  };
-  const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
-  socket.emit("signal",{to:sid,kind:"offer",data:offer});
+  if(!socket || sid === socket.id || pcsIn[sid]) return;
+  try {
+    const pc = new RTCPeerConnection(ICE); pcsIn[sid] = pc;
+    pc.addTransceiver("audio",{direction:"recvonly"});
+    pc.onicecandidate = e => e.candidate && socket.emit("signal",{to:sid,kind:"ice",data:e.candidate,toSpeaker:true});
+    pc.ontrack = e => {
+      let a = $("a_"+sid); if(!a){ a = document.createElement("audio"); a.id="a_"+sid; a.autoplay = true; a.playsInline = true; $("audios").appendChild(a); }
+      a.srcObject = e.streams[0] || new MediaStream([e.track]);
+      a.muted = false; a.volume = 1;
+      a.play().catch(err => console.warn("Toque na tela para liberar o áudio recebido", err));
+    };
+    pc.onconnectionstatechange = () => console.info("Veepa áudio", sid, pc.connectionState, pc.iceConnectionState);
+    const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
+    socket.emit("signal",{to:sid,kind:"offer",data:pc.localDescription});
+  } catch(e) { console.error("Falha ao iniciar áudio", e); fecharIn(sid); }
 }
 async function tratarSinal({from,kind,data,toSpeaker}){
-  if(kind==="offer"){ // sou falante, alguém quer me ouvir
-    if(!stream) return;
-    fecharOut(from);
-    const pc = new RTCPeerConnection(ICE); pcsOut[from] = pc;
-    stream.getTracks().forEach(t=>pc.addTrack(t,stream));
-    pc.onicecandidate = e => e.candidate && socket.emit("signal",{to:from,kind:"ice",data:e.candidate,toSpeaker:false});
-    await pc.setRemoteDescription(data);
-    const ans = await pc.createAnswer(); await pc.setLocalDescription(ans);
-    socket.emit("signal",{to:from,kind:"answer",data:ans});
+  if(kind==="offer"){
+    if(!stream || !socket) return;
+    try {
+      const candidatosAntecipados = icePendente.out[from] || [];
+      fecharOut(from);
+      icePendente.out[from] = candidatosAntecipados;
+      const pc = new RTCPeerConnection(ICE); pcsOut[from] = pc;
+      stream.getAudioTracks().forEach(t=>pc.addTrack(t,stream));
+      pc.onicecandidate = e => e.candidate && socket.emit("signal",{to:from,kind:"ice",data:e.candidate,toSpeaker:false});
+      pc.onconnectionstatechange = () => console.info("Veepa envio de áudio", from, pc.connectionState, pc.iceConnectionState);
+      await pc.setRemoteDescription(data);
+      aplicarIcePendente(pc,"out",from);
+      const ans = await pc.createAnswer(); await pc.setLocalDescription(ans);
+      socket.emit("signal",{to:from,kind:"answer",data:pc.localDescription});
+    } catch(e) { console.error("Falha ao responder áudio", e); fecharOut(from); }
   } else if(kind==="answer"){
-    const pc = pcsIn[from]; if(pc) await pc.setRemoteDescription(data);
+    const pc = pcsIn[from];
+    if(pc) try { await pc.setRemoteDescription(data); aplicarIcePendente(pc,"in",from); }
+    catch(e) { console.error("Falha ao aceitar áudio", e); }
   } else if(kind==="ice"){
+    const lado = toSpeaker ? "out" : "in";
     const pc = toSpeaker ? pcsOut[from] : pcsIn[from];
-    if(pc) try{ await pc.addIceCandidate(data); }catch(e){}
+    if(pc && pc.remoteDescription){
+      try { await pc.addIceCandidate(data); } catch(e) { console.warn("Candidato ICE ignorado", e); }
+    } else guardarIce(lado,from,data);
   }
 }
 
