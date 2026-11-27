@@ -120,6 +120,20 @@ io.on("connection", socket => {
     io.to("r" + room.id).emit("chat", { de: user.nome, foto: user.foto, role: roleOf(room, user.id), texto, t: Date.now() });
   });
 
+  // Mensagens privadas: apenas remetente e destinatário recebem o evento.
+  socket.on("private-message", (dados = {}, cb) => {
+    if (!room || !room.members.has(socket.id)) return out(cb, { erro: "Entre em uma sala primeiro" });
+    const destinatario = String(dados.to || "");
+    const texto = String(dados.text || "").slice(0, 500).trim();
+    if (!destinatario || destinatario === user.id || !texto) return out(cb, { erro: "Mensagem inválida" });
+    const socketsDoDestinatario = [...room.members.entries()].filter(([, u]) => u.id === destinatario);
+    if (!socketsDoDestinatario.length) return out(cb, { erro: "Essa pessoa não está mais na sala" });
+    const msg = { from: user.id, fromName: user.nome, to: destinatario, text: texto, t: Date.now() };
+    socket.emit("private-message", msg);
+    for (const [sid] of socketsDoDestinatario) io.to(sid).emit("private-message", msg);
+    out(cb, { ok: true });
+  });
+
   // sentar numa cadeirinha
   socket.on("sit", (i, cb) => {
     if (!room || !(i >= 0 && i < SEATS)) return;

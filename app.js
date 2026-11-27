@@ -2,6 +2,9 @@ const $ = id => document.getElementById(id);
 let eu = null, socket = null, estado = null, salaId = null;
 let stream = null, rawMicStream = null, audioContext = null, voiceNode = null, micLigado = true;
 let efeitoVoz = "none";
+let dmAtivo = null;
+const conversasPrivadas = {};
+let privadosNaoLidos = 0;
 const nomesEfeito = {none:"Normal",baby:"Bebê",woman:"Mulher",galan:"Homem galã",game:"Videogame"};
 const pcsOut = {}; // ouvinte sid -> pc (eu falando)
 const pcsIn = {};  // falante sid  -> pc (eu ouvindo)
@@ -71,6 +74,18 @@ function entrar(id){
       `${m.role!=="membro"?`<span class="tag">${m.role==="dono"?"DONO":"ADM"}</span>`:""}<b>${esc(m.de)}:</b> ${esc(m.texto)}`;
     $("chat").appendChild(d); $("chat").scrollTop = 1e9;
   });
+  socket.on("private-message", m=>{
+    const otherId = m.from === eu.id ? m.to : m.from;
+    if(!conversasPrivadas[otherId]) conversasPrivadas[otherId] = [];
+    conversasPrivadas[otherId].push(m);
+    if(m.from !== eu.id && dmAtivo !== otherId) privadosNaoLidos++;
+    atualizarBotaoPrivado();
+    if(dmAtivo === otherId) {
+      const draft = $("dmText")?.value || "";
+      desenharPrivado();
+      if($("dmText")) $("dmText").value = draft;
+    }
+  });
   socket.on("expulso", ()=>{ alert("Você saiu/foi removido da sala."); sairSala(); });
   socket.on("speaker-up", conectarAoFalante);
   socket.on("speaker-down", sid=>{ fecharIn(sid); fecharOut(sid); });
@@ -79,7 +94,9 @@ function entrar(id){
 function sairSala(){
   levantar(true);
   Object.keys(pcsIn).forEach(fecharIn); Object.keys(pcsOut).forEach(fecharOut);
-  if(socket) socket.disconnect(); socket = null; estado = null; $("player").innerHTML = ""; lobby();
+  if(socket) socket.disconnect(); socket = null; estado = null; dmAtivo = null; privadosNaoLidos = 0;
+  Object.keys(conversasPrivadas).forEach(k=>delete conversasPrivadas[k]);
+  $("player").innerHTML = ""; lobby();
 }
 const souMod = () => estado && (estado.ownerId===eu.id || (estado.users[eu.id]||{}).role==="adm");
 const souDono = () => estado && estado.ownerId===eu.id;
@@ -121,7 +138,7 @@ function clicouCadeira(i){
   modal(`<h4>Cadeira Nº.${i+1}</h4><button onclick="sentar(${i});fecharModal()">🪑 Sentar aqui</button>${extra}`);
 }
 function menuUsuario(u){
-  let b = "";
+  let b = `<button onclick="abrirPrivado('${u.id}')">✉️ Mensagem privada</button>`;
   if(souMod() && u.role!=="dono"){
     b += `<button onclick="mod('tirarDaCadeira',{userId:'${u.id}'});fecharModal()">Tirar da cadeira</button>`;
     if(souDono() || u.role==="membro") b += `<button class="perigo" onclick="mod('expulsar',{userId:'${u.id}'});fecharModal()">🚪 Expulsar da sala</button>`;
@@ -139,7 +156,39 @@ function abrirMenuSala(){
 }
 function listaMembros(){
   const us = Object.values(estado.users);
-  modal(`<h4>Pessoas na sala</h4>` + us.map(u=>`<button onclick="menuUsuario(estado.users['${u.id}'])">${esc(u.nome)} · ${u.role}</button>`).join(""));
+  const conversas = Object.keys(conversasPrivadas).filter(id=>id!==eu.id);
+  modal(`<h4>Pessoas na sala</h4><p>Escolha alguém para abrir o menu e mandar uma mensagem privada.</p>` +
+    us.filter(u=>u.id!==eu.id).map(u=>`<button onclick="menuUsuario(estado.users['${u.id}'])">${esc(u.nome)} · ${u.role}${conversasPrivadas[u.id]?.length?" · ✉️":""}</button>`).join("") +
+    (conversas.length ? `<h4>Conversas desta sessão</h4>`+conversas.map(id=>`<button onclick="abrirPrivado('${id}')">✉️ ${esc(estado.users[id]?.nome || "Pessoa")}</button>`).join("") : ""));
+}
+function atualizarBotaoPrivado(){
+  const b=$("btnPessoas"); if(b) b.textContent = privadosNaoLidos ? `👥 ${privadosNaoLidos}` : "👥";
+}
+function abrirPrivado(uid){
+  if(!estado?.users?.[uid]) return alert("Essa pessoa não está mais na sala.");
+  dmAtivo=uid; privadosNaoLidos=0; atualizarBotaoPrivado();
+  if(!conversasPrivadas[uid]) conversasPrivadas[uid]=[];
+  desenharPrivado();
+}
+function desenharPrivado(){
+  const u=estado?.users?.[dmAtivo]; if(!u) return;
+  const rows=(conversasPrivadas[dmAtivo]||[]).map(m=>
+    `<div class="m"><b>${m.from===eu.id?"Você":esc(m.fromName)}:</b> ${esc(m.text)}</div>`).join("");
+  modal(`<h4>🔒 Privado com ${esc(u.nome)}</h4>
+    <p class="nota-privado">Essas mensagens aparecem só para vocês dois, não no chat da sala. O histórico some ao sair da sala ou atualizar a página.</p>
+    <div class="chat chat-privado" id="dmMessages">${rows||"<small>Comece a conversa.</small>"}</div>
+    <form class="enviar" onsubmit="enviarPrivado(event)"><input id="dmText" maxlength="500" placeholder="Mensagem privada…" autocomplete="off"><button>Enviar</button></form>
+    <button onclick="dmAtivo=null;listaMembros()">← Pessoas na sala</button>`);
+  const el=$("dmMessages"); if(el) el.scrollTop=el.scrollHeight;
+  const inp=$("dmText"); if(inp) inp.focus();
+}
+function enviarPrivado(e){
+  e.preventDefault(); const input=$("dmText"), text=input?.value.trim();
+  if(!text || !dmAtivo || !socket) return;
+  socket.emit("private-message",{to:dmAtivo,text},res=>{
+    if(res?.erro) alert(res.erro);
+  });
+  input.value="";
 }
 function abrirMusica(){
   modal(`<h4>🎵 Música da sala</h4>${souMod()?`<input id="urlMusica" placeholder="Cole o link do YouTube">
@@ -147,7 +196,7 @@ function abrirMusica(){
     <button onclick="mod('musica',{});fecharModal()">⏹️ Parar</button>`:"<p>Só o dono e os ADMs colocam música.</p>"}`);
 }
 function modal(html){ $("modalBox").innerHTML = html; $("modal").classList.remove("hidden"); }
-function fecharModal(){ $("modal").classList.add("hidden"); }
+function fecharModal(){ $("modal").classList.add("hidden"); if($("dmMessages")) dmAtivo=null; }
 function mod(acao, dados){ socket.emit("mod", acao, dados||{}, r=>{ if(r && r.erro) alert(r.erro); }); }
 function enviar(e){ e.preventDefault(); const v=$("msg").value; if(v.trim()) socket.emit("chat", v); $("msg").value=""; }
 

@@ -36,3 +36,6 @@ h3{margin:16px 12px 6px}
 .box button{display:block;width:100%;margin:6px 0;background:#eee;text-align:left;border-radius:12px}
 .box button.perigo{background:#ffd9d9;color:#a00}
 .box input{width:100%;border:1px solid #ccc;margin-bottom:8px}
+.chat-privado{height:42vh;max-height:360px;min-height:140px;margin:8px 0;border-radius:12px;background:#f1f4f3;color:#222}
+.chat-privado .m{font-size:14px}
+.nota-privado{font-size:12px;color:#555;margin:0 0 6px}
