@@ -220,5 +220,5 @@ io.on("connection", socket => {
 const path = require("path");
 app.get("/privacidade",(q,r)=>r.sendFile(path.join(__dirname,"privacidade.html")));
 app.get("/termos",(q,r)=>r.sendFile(path.join(__dirname,"termos.html")));
-["index.html","app.js","style.css"].forEach(f => app.get(f==="index.html" ? ["/","/index.html"] : "/"+f, (req,res)=>res.sendFile(path.join(__dirname,f))));
+["index.html","app.js","style.css","voice-effects.js"].forEach(f => app.get(f==="index.html" ? ["/","/index.html"] : "/"+f, (req,res)=>res.sendFile(path.join(__dirname,f))));
 server.listen(process.env.PORT || 3000, () => console.log("Veepa rodando em http://localhost:" + (process.env.PORT || 3000)));

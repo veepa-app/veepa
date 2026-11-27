@@ -1,6 +1,8 @@
 const $ = id => document.getElementById(id);
 let eu = null, socket = null, estado = null, salaId = null;
-let stream = null, micLigado = true;
+let stream = null, rawMicStream = null, audioContext = null, voiceNode = null, micLigado = true;
+let efeitoVoz = "none";
+const nomesEfeito = {none:"Normal",baby:"Bebê",woman:"Mulher",galan:"Homem galã",game:"Videogame"};
 const pcsOut = {}; // ouvinte sid -> pc (eu falando)
 const pcsIn = {};  // falante sid  -> pc (eu ouvindo)
 const ICE = { iceServers: [{ urls: "stun:stun.l.google.com:19302" }] };
@@ -93,7 +95,7 @@ function desenhar(){
     return `<div class="seat ${c.locked?"trancada":""}" id="seat${i}" onclick="clicouCadeira(${i})"><div class="circ">${conteudo}</div><div class="nome">${nome}</div></div>`;
   }).join("");
   const sentado = minhaCadeira() >= 0;
-  $("btnMic").classList.toggle("hidden", !sentado); $("btnLevantar").classList.toggle("hidden", !sentado);
+  $("btnMic").classList.toggle("hidden", !sentado); $("btnEfeito").classList.toggle("hidden", !sentado); $("btnLevantar").classList.toggle("hidden", !sentado);
   $("btnMenu").classList.toggle("hidden", !souMod());
   const p = $("player");
   if(s.music){
@@ -150,8 +152,27 @@ function mod(acao, dados){ socket.emit("mod", acao, dados||{}, r=>{ if(r && r.er
 function enviar(e){ e.preventDefault(); const v=$("msg").value; if(v.trim()) socket.emit("chat", v); $("msg").value=""; }
 
 /* ---------- Voz (WebRTC) ---------- */
+async function prepararVoz(raw){
+  rawMicStream = raw;
+  try {
+    audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    await audioContext.resume();
+    await audioContext.audioWorklet.addModule("/voice-effects.js");
+    const source = audioContext.createMediaStreamSource(raw);
+    voiceNode = new AudioWorkletNode(audioContext, "veepa-voice-effect", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
+    voiceNode.port.postMessage({effect: efeitoVoz});
+    const dest = audioContext.createMediaStreamDestination();
+    source.connect(voiceNode).connect(dest);
+    return dest.stream;
+  } catch (e) {
+    console.warn("Efeito de voz indisponível neste navegador", e);
+    if(audioContext) audioContext.close().catch(()=>{});
+    audioContext = null; voiceNode = null;
+    return raw;
+  }
+}
 async function sentar(i){
-  try{ stream = await navigator.mediaDevices.getUserMedia({audio:true}); }
+  try{ rawMicStream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}}); stream = await prepararVoz(rawMicStream); }
   catch(e){ return alert("Preciso da permissão do microfone para sentar na cadeira 🎤"); }
   micLigado = true; $("btnMic").textContent = "🎤 Mic ligado";
   socket.emit("sit", i, r=>{ if(r.erro){ alert(r.erro); pararMic(); } });
@@ -159,7 +180,24 @@ async function sentar(i){
 function levantar(silencioso){ if(socket && estado && minhaCadeira()>=0) socket.emit("stand"); pararMic(); }
 function pararMic(){
   if(stream){ stream.getTracks().forEach(t=>t.stop()); stream = null; }
+  if(rawMicStream){ rawMicStream.getTracks().forEach(t=>t.stop()); rawMicStream = null; }
+  if(audioContext){ audioContext.close().catch(()=>{}); audioContext = null; voiceNode = null; }
   Object.keys(pcsOut).forEach(fecharOut);
+}
+function aplicarEfeito(nome){
+  efeitoVoz = nome;
+  if(voiceNode) voiceNode.port.postMessage({effect:nome});
+  $("btnEfeito").textContent = `🎭 Voz: ${nomesEfeito[nome] || "Normal"}`;
+  fecharModal();
+}
+function abrirEfeitos(){
+  if(!voiceNode) return alert("Os efeitos de voz não estão disponíveis neste navegador. Tente usar o Chrome ou Safari atualizado.");
+  modal(`<h4>🎭 Escolha seu efeito de voz</h4>
+    <button onclick="aplicarEfeito('none')">🎙️ Normal</button>
+    <button onclick="aplicarEfeito('baby')">👶 Bebê</button>
+    <button onclick="aplicarEfeito('woman')">👩 Mulher</button>
+    <button onclick="aplicarEfeito('galan')">😎 Homem galã</button>
+    <button onclick="aplicarEfeito('game')">🎮 Videogame</button>`);
 }
 function alternarMic(){
   if(!stream) return; micLigado = !micLigado;
@@ -199,3 +237,11 @@ async function tratarSinal({from,kind,data,toSpeaker}){
     if(pc) try{ await pc.addIceCandidate(data); }catch(e){}
   }
 }
+
+// Toque longo no microfone abre os efeitos; toque curto liga/desliga o mic.
+(()=>{ const b=$("btnMic"); let timer=null, long=false;
+  b.addEventListener("contextmenu",e=>e.preventDefault());
+  b.addEventListener("pointerdown",()=>{ long=false; timer=setTimeout(()=>{ long=true; abrirEfeitos(); },550); });
+  ["pointerup","pointercancel","pointerleave"].forEach(ev=>b.addEventListener(ev,()=>clearTimeout(timer)));
+  b.addEventListener("click",e=>{ if(long){e.stopImmediatePropagation(); long=false;} },true);
+})();
