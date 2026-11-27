@@ -25,6 +25,18 @@ io.engine.use(sessionMw);
 
 // ---------- Login ----------
 app.get("/api/config", (req, res) => res.json({ clientId: CLIENT_ID }));
+// OpenRelay static auth is public and uses ephemeral TURN REST credentials.
+app.get("/api/ice", (req, res) => {
+  if (!req.session.user) return res.status(401).json({error:"Não logado"});
+  const crypto = require("crypto");
+  const username = String(Math.floor(Date.now()/1000) + 3600) + ":veepa";
+  const credential = crypto.createHmac("sha1", "openrelayprojectsecret").update(username).digest("base64");
+  res.set("Cache-Control", "no-store");
+  res.json({ iceServers: [
+    {urls:["stun:stun.l.google.com:19302", "stun:stun.cloudflare.com:3478"]},
+    {urls:["turn:staticauth.openrelay.metered.ca:80?transport=udp", "turn:staticauth.openrelay.metered.ca:80?transport=tcp", "turn:staticauth.openrelay.metered.ca:443?transport=tcp", "turns:staticauth.openrelay.metered.ca:443?transport=tcp"], username, credential}
+  ]});
+});
 app.post("/api/login", async (req, res) => {
   try {
     const t = await gClient.verifyIdToken({ idToken: req.body.credential, audience: CLIENT_ID });

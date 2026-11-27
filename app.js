@@ -12,10 +12,20 @@ const pcsOut = {}; // ouvinte sid -> pc (eu falando)
 const pcsIn = {};  // falante sid  -> pc (eu ouvindo)
 // Sinalização Socket.IO pode entregar ICE antes de a oferta/resposta criar o PC.
 const icePendente = { out: {}, in: {} };
-const ICE = { iceServers: [
-  { urls: "stun:stun.l.google.com:19302" },
-  { urls: "stun:stun.cloudflare.com:3478" }
-] };
+let iceCache = null, iceValidade = 0;
+async function configVoz(){
+  if (iceCache && Date.now() < iceValidade) return iceCache;
+  try {
+    const r = await fetch("/api/ice", {cache:"no-store"});
+    if(!r.ok) throw new Error("TURN indisponível");
+    const data = await r.json();
+    if(!Array.isArray(data.iceServers) || !data.iceServers.length) throw new Error("Configuração vazia");
+    iceCache = data; iceValidade = Date.now() + 45 * 60 * 1000; return data;
+  } catch(e){
+    console.warn("Sem servidor de retransmissão de voz", e);
+    return {iceServers:[{urls:["stun:stun.l.google.com:19302","stun:stun.cloudflare.com:3478"]}]};
+  }
+}
 
 function tela(n){ ["telaLogin","telaLobby","telaSala"].forEach(t=>$(t).classList.toggle("hidden",t!==n)); }
 const esc = s => String(s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -250,7 +260,10 @@ async function prepararVoz(raw){
   rawMicStream = raw;
   try {
     audioContext = new (window.AudioContext || window.webkitAudioContext)();
-    await audioContext.resume();
+    await Promise.race([
+      audioContext.resume(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Áudio do navegador suspenso")), 1500))
+    ]);
     await audioContext.audioWorklet.addModule("/voice-effects.js");
     const source = audioContext.createMediaStreamSource(raw);
     voiceNode = new AudioWorkletNode(audioContext, "veepa-voice-effect", { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1] });
@@ -319,14 +332,19 @@ function fecharOut(sid){
 async function conectarAoFalante(sid){
   if(!socket || sid === socket.id || pcsIn[sid]) return;
   try {
-    const pc = new RTCPeerConnection(ICE); pcsIn[sid] = pc;
+    const config = await configVoz();
+    if(!socket || pcsIn[sid]) return;
+    const pc = new RTCPeerConnection(config); pcsIn[sid] = pc;
     pc.addTransceiver("audio",{direction:"recvonly"});
     pc.onicecandidate = e => e.candidate && socket.emit("signal",{to:sid,kind:"ice",data:e.candidate,toSpeaker:true});
     pc.ontrack = e => {
       let a = $("a_"+sid); if(!a){ a = document.createElement("audio"); a.id="a_"+sid; a.autoplay = true; a.playsInline = true; $("audios").appendChild(a); }
       a.srcObject = e.streams[0] || new MediaStream([e.track]);
       a.muted = false; a.volume = 1;
-      a.play().catch(err => console.warn("Toque na tela para liberar o áudio recebido", err));
+      a.play().catch(err => {
+        console.warn("O navegador bloqueou a reprodução", err);
+        const liberar = $("btnLiberarAudio"); if(liberar) liberar.classList.remove("hidden");
+      });
     };
     pc.onconnectionstatechange = () => console.info("Veepa áudio", sid, pc.connectionState, pc.iceConnectionState);
     const offer = await pc.createOffer(); await pc.setLocalDescription(offer);
@@ -340,7 +358,9 @@ async function tratarSinal({from,kind,data,toSpeaker}){
       const candidatosAntecipados = icePendente.out[from] || [];
       fecharOut(from);
       icePendente.out[from] = candidatosAntecipados;
-      const pc = new RTCPeerConnection(ICE); pcsOut[from] = pc;
+      const config = await configVoz();
+      if(!socket || !stream) return;
+      const pc = new RTCPeerConnection(config); pcsOut[from] = pc;
       stream.getAudioTracks().forEach(t=>pc.addTrack(t,stream));
       pc.onicecandidate = e => e.candidate && socket.emit("signal",{to:from,kind:"ice",data:e.candidate,toSpeaker:false});
       pc.onconnectionstatechange = () => console.info("Veepa envio de áudio", from, pc.connectionState, pc.iceConnectionState);
@@ -383,4 +403,10 @@ async function compartilharApp(){
     }
   } catch(e) { if (e.name === "AbortError") return; }
   window.prompt("Copie o link do Veepa:", url);
+}
+
+function liberarAudio(){
+  document.querySelectorAll("#audios audio").forEach(a => a.play().catch(e => console.warn("Não foi possível reproduzir", e)));
+  if(audioContext && audioContext.state !== "running") audioContext.resume().catch(()=>{});
+  const btn=$("btnLiberarAudio"); if(btn) btn.classList.add("hidden");
 }
